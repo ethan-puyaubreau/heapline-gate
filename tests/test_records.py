@@ -30,11 +30,34 @@ class ReadRecordTest(unittest.TestCase):
         self.assertEqual(record.peak_heap_bytes, 2048)
         self.assertEqual(record.live_heap_at_exit_bytes, 16)
 
-    def test_refuses_snapshot(self):
+    def test_reads_snapshot(self):
         values = ["0", "h", "1", "", "1.0", "5", "4", "2048", "0.5", "16", "1", "1", "0"]
         path = write_record(self.dir, "a.1.csv", values=values)
-        with self.assertRaisesRegex(ValueError, "did not exit"):
-            read_record(path)
+        record = read_record(path)
+        self.assertFalse(record.complete)
+        self.assertEqual(record.peak_heap_bytes, 2048)
+
+    def test_complete_records(self):
+        self.assertTrue(read_record(write_record(self.dir, "a.1.csv")).complete)
+        values = ["0", "h", "1", "", "1.0", "5", "4", "2048", "0.5", "16", "1", "1"]
+        path = write_record(self.dir, "b.1.csv", magic=MAGIC_V1, columns=COLUMNS_V1, values=values)
+        self.assertTrue(read_record(path).complete)
+
+    def test_ignores_lines_after_the_third(self):
+        # A snapshot rewritten in place over a longer one, killed mid-write.
+        path = self.dir / "a.1.csv"
+        text = record_text(peak=4096, complete=False).encode("utf-8")
+        for tail in (b"8888,0\n", b"node-a,1,,1.0\xff\xfe\x00", b"\n\n# heapline 1\nrank\n"):
+            with self.subTest(tail=tail):
+                path.write_bytes(text + tail)
+                record = read_record(path)
+                self.assertEqual(record.peak_heap_bytes, 4096)
+                self.assertFalse(record.complete)
+
+    def test_windows_line_ends(self):
+        path = self.dir / "a.1.csv"
+        path.write_bytes(record_text(peak=77).replace("\n", "\r\n").encode("utf-8"))
+        self.assertEqual(read_record(path).peak_heap_bytes, 77)
 
     def test_refuses_bad_complete(self):
         values = ["0", "h", "1", "", "1.0", "5", "4", "2048", "0.5", "16", "1", "1", "yes"]

@@ -5,9 +5,9 @@ Fail a build when the heap peak of a program, measured by
 
 heapline-gate only reads the records heapline writes (format versions 1 and
 2) and has no dependency beyond the Python 3.8+ standard library. Records of
-any other version are refused, and so is the snapshot that heapline 0.6 leaves
-for a process killed before its exit, whose peak is only a lower bound. It
-does not change heapline.
+any other version are refused. The snapshot that heapline 0.6 leaves for a
+process killed before its exit, whose peak is only a lower bound, fails a
+budget it already exceeds and never passes one. It does not change heapline.
 
 ## Install
 
@@ -111,12 +111,27 @@ none, and let it pass. To measure again, remove the directory or use another.
 |---|---|
 | 0 | every budget is respected |
 | 1 | a budget is exceeded |
-| 2 | nothing could be checked: no valid record, a budget without a record or without a baseline, or a bad budget file |
+| 2 | nothing could be checked: no valid record, a budget without a record or without a baseline, a budget left `INCOMPLETE`, or a bad budget file |
 
 A gate that saw nothing never passes. Records that are skipped (unknown
-version, truncated, a negative heap, a snapshot of a killed process) are named
-on stderr, as are records
+version, truncated, a negative heap) are named on stderr, as are records
 without a budget.
+
+A process killed before its exit, by the OOM killer for instance, leaves the
+last snapshot heapline took of it (heapline 0.6 and later, once its heap
+peak reached 16 MiB). Its true peak is at least the one recorded. So a
+snapshot over its budget fails it, and the excess is shown as a minimum. A
+snapshot within its budget proves nothing, and the budget is reported as
+`INCOMPLETE` (exit code 2), even when other processes of the same name exit
+well within it:
+
+```
+worker                         peak >=65.1 MiB budget 32.0 MiB   FAIL: peak over by at least 33.1 MiB
+worker                         peak >=65.1 MiB budget 1.0 GiB    INCOMPLETE: worker.762.csv did not exit (killed?)
+```
+
+The live heap of a snapshot is not the one at exit, so `max_live` checks only
+the records written at exit.
 
 `run` returns the exit code of the command, 128 + N when a signal N ended
 it, 127 when it cannot be started, and 2 when `run` itself refuses to start
@@ -141,6 +156,8 @@ heapline-gate check --budgets budgets.csv --records records --baseline base-reco
 
 A relative budget without `--baseline`, or whose name has no record in the
 baseline (`NO BASELINE`), gives exit code 2. `max_live` stays a size.
+When the baseline holds a snapshot, the limit is a minimum: a peak within it
+passes, a peak above it is `INCOMPLETE`.
 
 The baseline is best measured in the same job, from the branch the change
 goes into: both runs then share the machine and the C library. A baseline
@@ -211,8 +228,10 @@ RPM packages on x86_64 and aarch64, every week as well as on each change.
 - The peak is exact for a single-threaded program; with several threads it is
   within a small fraction of a percent (see heapline's documentation), so keep
   a margin in the budget.
-- A process killed by a signal writes no record, so its budget reports
-  `NO RECORD` (exit code 2), not a pass.
+- A process killed before its heap peak reached 16 MiB, or run with heapline
+  0.5 or `HEAPLINE_SNAPSHOT=0`, writes no record, so its budget reports
+  `NO RECORD` (exit code 2), not a pass. One killed later leaves a snapshot:
+  `FAIL` or `INCOMPLETE`, never a pass.
 
 ## License
 
