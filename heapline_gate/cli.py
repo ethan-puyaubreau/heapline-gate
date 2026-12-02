@@ -101,42 +101,66 @@ def cmd_check(args):
         pattern = record_name(name)
         return [r for r in among if pattern.fullmatch(r.path.name)]
 
+    def snapshots(among):
+        return [r.path.name for r in among if not r.complete]
+
     claimed = set()
-    failed = missing = False
+    failed = unchecked = False
     for name, max_peak, percent, max_live in budgets:
         mine = records_of(name, records)
         claimed.update(r.path for r in mine)
         if not mine:
             print("%-30s NO RECORD" % name)
-            missing = True
+            unchecked = True
             continue
+        # A snapshot is all that is left of a process killed before its exit:
+        # its true peak is at least the one recorded. It fails a budget it
+        # already exceeds, and can never pass one.
+        killed = snapshots(mine)
         relative_to = ""
+        # The limit is exact unless the baseline holds a snapshot; it is then
+        # a lower bound, which a peak below it still respects.
+        exact_limit = True
         if percent is not None:
             theirs = records_of(name, baseline)
             if not theirs:
                 print("%-30s NO BASELINE" % name)
-                missing = True
+                unchecked = True
                 continue
             base_peak = max(r.peak_heap_bytes for r in theirs)
             max_peak = int(base_peak * (100 + percent) / 100)
-            relative_to = " (+%g%% of %s)" % (percent, size(base_peak))
+            exact_limit = not snapshots(theirs)
+            relative_to = " (+%g%% of %s%s)" % (percent, "at least " if not exact_limit else "", size(base_peak))
         peak = max(r.peak_heap_bytes for r in mine)
-        live = max(r.live_heap_at_exit_bytes for r in mine)
+        # A snapshot's live heap is not the one at exit.
+        live = max((r.live_heap_at_exit_bytes for r in mine if r.complete), default=0)
         # The excess, not both sizes: rounded, they may read the same.
-        over = []
+        over, unknown = [], []
         if peak > max_peak:
-            over.append("peak over by %s" % size(peak - max_peak))
+            if exact_limit:
+                over.append("peak over by %s%s" % ("at least " if killed else "", size(peak - max_peak)))
+            else:
+                unknown.append("baseline %s did not exit (killed?)" % ", ".join(snapshots(theirs)))
         if max_live is not None and live > max_live:
             over.append("live at exit over by %s" % size(live - max_live))
-        verdict = "FAIL: " + "; ".join(over) if over else "ok"
-        print("%-30s peak %-10s budget %-10s %s%s" % (name, size(peak), size(max_peak), verdict, relative_to))
+        if killed and not over:
+            unknown.append("%s did not exit (killed?)" % ", ".join(killed))
+        if over:
+            verdict = "FAIL: " + "; ".join(over)
+        elif unknown:
+            verdict = "INCOMPLETE: " + "; ".join(unknown)
+        else:
+            verdict = "ok"
+        shown = (">=" if killed else "") + size(peak)
+        print("%-30s peak %-10s budget %-10s %s%s" % (name, shown, size(max_peak), verdict, relative_to))
         failed = failed or bool(over)
+        unchecked = unchecked or (bool(unknown) and not over)
 
     unbudgeted = sorted(r.path.name for r in records if r.path not in claimed)
     if unbudgeted:
         print("heapline-gate: records without a budget: %s" % ", ".join(unbudgeted), file=sys.stderr)
     # A gate that saw nothing must not pass.
-    if missing or not records:
+    if unchecked or not records:
         return 2
     return 1 if failed else 0
 

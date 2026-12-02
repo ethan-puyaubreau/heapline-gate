@@ -124,7 +124,7 @@ class CheckTest(TmpDirTestCase):
         self.assertIn("is not a directory", err)
 
     def test_unreadable_record_does_not_count(self):
-        write_record(self.records, "app.100.csv", magic="# heapline 2")
+        write_record(self.records, "app.100.csv", magic="# heapline 3")
         code, _, err = self.check("name,max_peak\napp,20MiB\n")
         self.assertEqual(code, 2)
         self.assertIn("unsupported format version", err)
@@ -135,6 +135,64 @@ class CheckTest(TmpDirTestCase):
         code, _, err = self.check("name,max_peak\napp,20MiB\n")
         self.assertEqual(code, 0)
         self.assertIn("stray.101.csv", err)
+
+    def test_snapshot_over_budget_fails(self):
+        write_record(self.records, "app.100.csv", peak=30 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak\napp,20MiB\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: peak over by at least 10.0 MiB", out)
+        self.assertIn(">=30.0 MiB", out)
+
+    def test_snapshot_under_budget_is_incomplete(self):
+        write_record(self.records, "app.100.csv", peak=1 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak\napp,20MiB\n")
+        self.assertEqual(code, 2)
+        self.assertIn("INCOMPLETE: app.100.csv did not exit", out)
+        self.assertNotIn("NO RECORD", out)
+        self.assertNotIn(" ok", out)
+
+    def test_snapshot_next_to_complete_records_is_incomplete(self):
+        # An OOM-killed worker must not let its siblings pass for it.
+        write_record(self.records, "app.100.csv", peak=1 * MIB)
+        write_record(self.records, "app.101.csv", peak=2 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak\napp,20MiB\n")
+        self.assertEqual(code, 2)
+        self.assertIn("INCOMPLETE: app.101.csv did not exit", out)
+
+    def test_snapshot_peak_counts_with_complete_records(self):
+        write_record(self.records, "app.100.csv", peak=1 * MIB)
+        write_record(self.records, "app.101.csv", peak=30 * MIB, complete=False)
+        self.assertEqual(self.check("name,max_peak\napp,20MiB\n")[0], 1)
+
+    def test_snapshot_live_heap_is_not_at_exit(self):
+        write_record(self.records, "app.100.csv", peak=1 * MIB, live=1 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak,max_live\napp,20MiB,1KiB\n")
+        self.assertEqual(code, 2)
+        self.assertIn("INCOMPLETE", out)
+        self.assertNotIn("live at exit", out)
+
+    def test_live_over_budget_fails_despite_a_snapshot(self):
+        write_record(self.records, "app.100.csv", peak=1 * MIB, live=1 * MIB)
+        write_record(self.records, "app.101.csv", peak=1 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak,max_live\napp,20MiB,1KiB\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: live at exit over by", out)
+
+    def test_incomplete_budget_next_to_a_passing_one(self):
+        write_record(self.records, "a.100.csv", peak=1 * MIB)
+        write_record(self.records, "b.101.csv", peak=1 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak\na,20MiB\nb,20MiB\n")
+        self.assertEqual(code, 2)
+        self.assertRegex(out, r"a .* ok")
+        self.assertRegex(out, r"b .* INCOMPLETE")
+
+    def test_torn_snapshot_is_read(self):
+        path = write_record(self.records, "app.100.csv", peak=30 * MIB, complete=False)
+        path.write_bytes(path.read_bytes() + b"9999,8888,1\n\xff")
+        code, out, err = self.check("name,max_peak\napp,20MiB\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL", out)
+        self.assertNotIn("skipped", err)
 
     def test_bad_budget_file(self):
         write_record(self.records, "app.100.csv")
@@ -210,8 +268,21 @@ class BaselineTest(TmpDirTestCase):
         self.assertEqual(code, 1)
         self.assertRegex(out, r"a .* ok")
 
+    def test_baseline_snapshot_is_a_lower_bound(self):
+        # The limit is then at least the one computed: a peak below it passes,
+        # a peak above it cannot be judged.
+        write_record(self.base, "app.1.csv", peak=100 * MIB, complete=False)
+        write_record(self.records, "app.2.csv", peak=104 * MIB)
+        code, out, _ = self.check("name,max_peak\napp,+5%\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("+5% of at least 100.0 MiB", out)
+        write_record(self.records, "app.3.csv", peak=110 * MIB)
+        code, out, _ = self.check("name,max_peak\napp,+5%\n")
+        self.assertEqual(code, 2)
+        self.assertIn("INCOMPLETE: baseline app.1.csv did not exit", out)
+
     def test_unreadable_baseline_record_is_reported(self):
-        write_record(self.base, "app.1.csv", magic="# heapline 2")
+        write_record(self.base, "app.1.csv", magic="# heapline 3")
         write_record(self.records, "app.2.csv")
         code, _, err = self.check("name,max_peak\napp,+5%\n")
         self.assertEqual(code, 2)

@@ -1,15 +1,20 @@
-"""Reader for heapline records, format version 1.
+"""Reader for heapline records, format versions 1 and 2.
 
 The format is described in heapline's docs/format.md: a comment line naming
-the version, a header line and one line of values. Any other version is
-refused, as that page asks of tools.
+the version, a header line and one line of values. Version 2 adds the
+complete column. Any other version is refused, as that page asks of tools.
+
+A record whose complete column is 0 is a snapshot: the last one a process
+left before it was killed (by the OOM killer, for instance). It is read, with
+complete set to False, since its peak is a lower bound of the true one.
 """
 
 from pathlib import Path
 from typing import List, NamedTuple, Tuple
 
-MAGIC = "# heapline 1"
-COLUMNS = [
+MAGIC = "# heapline 2"
+MAGIC_V1 = "# heapline 1"
+COLUMNS_V1 = [
     "rank",
     "host",
     "pid",
@@ -23,28 +28,45 @@ COLUMNS = [
     "vmhwm_bytes",
     "vmrss_at_exit_bytes",
 ]
+COLUMNS = COLUMNS_V1 + ["complete"]
 
 
 class Record(NamedTuple):
     path: Path
     peak_heap_bytes: int
     live_heap_at_exit_bytes: int
+    # False for a snapshot: the peak is a lower bound, and the live heap is
+    # not the one at exit.
+    complete: bool = True
 
 
 def read_record(path) -> Record:
     """Parse one record file. Raises ValueError if it is not a valid one."""
     path = Path(path)
-    lines = path.read_text(encoding="utf-8").splitlines()
+    # Only the first three lines are the record. heapline rewrites a snapshot
+    # in place, so a process killed mid-write may leave bytes of an older,
+    # longer one after them: those are ignored, even if they are not UTF-8.
+    lines = [
+        line.decode("utf-8").rstrip("\r")
+        for line in path.read_bytes().split(b"\n")[:3]
+    ]
+    if lines[-1] == "":
+        lines.pop()
     if not lines or not lines[0].startswith("# heapline"):
         raise ValueError("not a heapline record")
-    if lines[0].strip() != MAGIC:
-        raise ValueError("unsupported format version: %r" % lines[0].strip())
-    if len(lines) < 3 or lines[1].strip().split(",") != COLUMNS:
+    magic = lines[0].strip()
+    if magic not in (MAGIC, MAGIC_V1):
+        raise ValueError("unsupported format version: %r" % magic)
+    columns = COLUMNS if magic == MAGIC else COLUMNS_V1
+    if len(lines) < 3 or lines[1].strip().split(",") != columns:
         raise ValueError("unexpected columns or missing values line")
     values = lines[2].strip().split(",")
-    if len(values) != len(COLUMNS):
-        raise ValueError("values line does not have %d fields" % len(COLUMNS))
-    row = dict(zip(COLUMNS, values))
+    if len(values) != len(columns):
+        raise ValueError("values line does not have %d fields" % len(columns))
+    row = dict(zip(columns, values))
+    complete = row.get("complete", "1")
+    if complete not in ("0", "1"):
+        raise ValueError("complete is neither 0 nor 1")
     try:
         peak = int(row["peak_heap_bytes"])
         live = int(row["live_heap_at_exit_bytes"])
@@ -53,7 +75,7 @@ def read_record(path) -> Record:
     # A negative heap would pass any budget.
     if peak < 0 or live < 0:
         raise ValueError("peak or live heap is negative")
-    return Record(path, peak, live)
+    return Record(path, peak, live, complete == "1")
 
 
 def read_records(directory) -> Tuple[List[Record], List[str]]:
