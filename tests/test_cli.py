@@ -385,6 +385,12 @@ class BaselineTest(TmpDirTestCase):
         self.assertEqual(code, 2)
         self.assertIn("NO BASELINE", out)
 
+    def test_other_limits_hold_without_a_baseline(self):
+        write_record(self.records, "app.2.csv", live=2 * MIB)
+        code, out, _ = self.check("name,max_peak,max_live\napp,+5%,1MiB\n")
+        self.assertEqual(code, 1)
+        self.assertIn("budget none       FAIL: live at exit over by 1.0 MiB", out)
+
     def test_relative_budget_needs_a_baseline(self):
         write_record(self.records, "app.2.csv")
         code, _, err = TmpDirTestCase.check(self, "name,max_peak\napp,+5%\n")

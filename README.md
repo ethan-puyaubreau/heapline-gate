@@ -173,7 +173,7 @@ heapline-gate check --budgets budgets.csv --records records --baseline base-reco
 
 A relative budget without `--baseline`, or whose name has no record in the
 baseline (`NO BASELINE`), gives exit code 2. `max_live` and `max_rss` stay
-sizes.
+sizes, and are checked even without a record in the baseline.
 When the baseline holds a snapshot, the limit is a minimum: a peak within it
 passes, a peak above it is `INCOMPLETE`.
 

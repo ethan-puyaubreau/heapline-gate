@@ -128,17 +128,16 @@ def evaluate(budgets, records, baseline):
         # The limit is exact unless the baseline holds a snapshot; it is then
         # a lower bound, which a peak below it still respects.
         exact_limit = True
-        if percent is not None:
-            theirs = records_of(name, baseline)
-            if not theirs:
-                result.update(status="no_baseline", verdict="NO BASELINE")
-                continue
+        theirs = records_of(name, baseline)
+        no_baseline = percent is not None and not theirs
+        if percent is not None and theirs:
             base_peak = max(r.peak_heap_bytes for r in theirs)
             max_peak = int(base_peak * (100 + percent) / 100)
             exact_limit = not snapshots(theirs)
             result.update(max_peak=max_peak, baseline_peak=base_peak, baseline_is_minimum=not exact_limit)
         over, unknown = [], []
-        if peak > max_peak:
+        # Without a baseline there is no limit on the peak, but the others hold.
+        if max_peak is not None and peak > max_peak:
             if exact_limit:
                 over.append(("peak", peak - max_peak, bool(killed)))
             else:
@@ -158,6 +157,8 @@ def evaluate(budgets, records, baseline):
             # The excess, not both sizes: rounded, they may read the same.
             excess = ["%s over by %s%s" % (what, "at least " if minimum else "", size(n)) for what, n, minimum in over]
             result.update(status="fail", verdict="FAIL: " + "; ".join(excess))
+        elif no_baseline:
+            result.update(status="no_baseline", verdict="NO BASELINE")
         elif unknown:
             result.update(status="incomplete", verdict="INCOMPLETE: " + "; ".join(unknown))
         else:
@@ -167,6 +168,10 @@ def evaluate(budgets, records, baseline):
 
 def shown_peak(result):
     return (">=" if result["peak_is_minimum"] else "") + size(result["peak"])
+
+
+def shown_limit(result):
+    return "none" if result["max_peak"] is None else size(result["max_peak"])
 
 
 def margin(result):
@@ -185,7 +190,7 @@ def text_report(results):
         else:
             lines.append(
                 "%-30s peak %-10s budget %-10s %s%s"
-                % (r["name"], shown_peak(r), size(r["max_peak"]), r["verdict"], margin(r))
+                % (r["name"], shown_peak(r), shown_limit(r), r["verdict"], margin(r))
             )
     return "\n".join(lines)
 
@@ -196,7 +201,7 @@ def markdown_report(results):
     for r in results:
         peak = budget = ""
         if r["status"] not in ("no_record", "no_baseline"):
-            peak, budget = shown_peak(r), size(r["max_peak"]) + margin(r)
+            peak, budget = shown_peak(r), shown_limit(r) + margin(r)
         # As code: a name such as __main__ would otherwise turn bold.
         cells = ("`%s`" % r["name"], peak, budget, "%s %s" % (marks.get(r["status"], ":warning:"), r["verdict"]))
         lines.append("| %s |" % " | ".join(cells))
