@@ -50,8 +50,8 @@ class TmpDirTestCase(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return str(path)
 
-    def check(self, budgets_text):
-        return run_main("check", "--budgets", self.budgets(budgets_text), "--records", str(self.records))
+    def check(self, budgets_text, *extra):
+        return run_main("check", "--budgets", self.budgets(budgets_text), "--records", str(self.records), *extra)
 
 
 class CheckTest(TmpDirTestCase):
@@ -120,14 +120,14 @@ class CheckTest(TmpDirTestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL: resident set over by at least 14.0 MiB", out)
         code, out, _ = self.check("name,max_peak,max_rss\napp,20MiB,64MiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("INCOMPLETE", out)
 
     def test_record_without_rss_cannot_meet_an_rss_budget(self):
         write_record(self.records, "app.100.csv", rss=1 * MIB)
         write_record(self.records, "app.101.csv", peak=2 * MIB, rss=-1)
         code, out, _ = self.check("name,max_peak,max_rss\napp,20MiB,16MiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("INCOMPLETE: no resident set size in app.101.csv", out)
         # It does not hide a limit that is exceeded.
         self.assertEqual(self.check("name,max_peak,max_rss\napp,1MiB,16MiB\n")[0], 1)
@@ -151,11 +151,34 @@ class CheckTest(TmpDirTestCase):
     def test_budget_without_record_is_an_error_not_a_pass(self):
         write_record(self.records, "app.100.csv")
         code, out, _ = self.check("name,max_peak\napp,20MiB\nother,20MiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("NO RECORD", out)
 
+    def test_allow_missing(self):
+        write_record(self.records, "app.100.csv", peak=10 * MIB)
+        code, out, _ = self.check("name,max_peak\napp,20MiB\nother,20MiB\n", "--allow-missing")
+        self.assertEqual(code, 0)
+        self.assertIn("NO RECORD (allowed)", out)
+        # A failure is still one.
+        self.assertEqual(self.check("name,max_peak\napp,1MiB\nother,20MiB\n", "--allow-missing")[0], 1)
+
+    def test_allow_missing_does_not_let_a_gate_that_saw_nothing_pass(self):
+        write_record(self.records, "stray.100.csv")
+        self.assertEqual(self.check("name,max_peak\napp,20MiB\nother,20MiB\n", "--allow-missing")[0], 3)
+
+    def test_allow_missing_does_not_accept_a_program_that_was_killed(self):
+        write_record(self.records, "app.100.csv")
+        write_record(self.records, "other.101.csv", complete=False)
+        text = "name,max_peak\napp,20MiB\nother,20MiB\n"
+        self.assertEqual(self.check(text, "--allow-missing")[0], 3)
+        # Killed between the opening of the record and the write.
+        (self.records / "other.101.csv").write_bytes(b"")
+        code, out, _ = self.check(text, "--allow-missing")
+        self.assertEqual(code, 3)
+        self.assertNotIn("allowed", out)
+
     def test_empty_directory_is_an_error(self):
-        self.assertEqual(self.check("name,max_peak\napp,20MiB\n")[0], 2)
+        self.assertEqual(self.check("name,max_peak\napp,20MiB\n")[0], 3)
 
     def test_records_must_be_a_directory(self):
         for path in (self.dir / "absent", self.budgets("name,max_peak\napp,1MiB\n")):
@@ -176,7 +199,7 @@ class CheckTest(TmpDirTestCase):
     def test_unreadable_record_does_not_count(self):
         write_record(self.records, "app.100.csv", magic="# heapline 3")
         code, _, err = self.check("name,max_peak\napp,20MiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("unsupported format version", err)
 
     def test_records_without_budget_are_listed(self):
@@ -196,7 +219,7 @@ class CheckTest(TmpDirTestCase):
     def test_snapshot_under_budget_is_incomplete(self):
         write_record(self.records, "app.100.csv", peak=1 * MIB, complete=False)
         code, out, _ = self.check("name,max_peak\napp,20MiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("INCOMPLETE: app.100.csv did not exit", out)
         self.assertNotIn("NO RECORD", out)
         self.assertNotIn(" ok", out)
@@ -206,7 +229,7 @@ class CheckTest(TmpDirTestCase):
         write_record(self.records, "app.100.csv", peak=1 * MIB)
         write_record(self.records, "app.101.csv", peak=2 * MIB, complete=False)
         code, out, _ = self.check("name,max_peak\napp,20MiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("INCOMPLETE: app.101.csv did not exit", out)
 
     def test_snapshot_peak_counts_with_complete_records(self):
@@ -217,7 +240,7 @@ class CheckTest(TmpDirTestCase):
     def test_snapshot_live_heap_is_not_at_exit(self):
         write_record(self.records, "app.100.csv", peak=1 * MIB, live=1 * MIB, complete=False)
         code, out, _ = self.check("name,max_peak,max_live\napp,20MiB,1KiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("INCOMPLETE", out)
         self.assertNotIn("live at exit", out)
 
@@ -232,7 +255,7 @@ class CheckTest(TmpDirTestCase):
         write_record(self.records, "a.100.csv", peak=1 * MIB)
         write_record(self.records, "b.101.csv", peak=1 * MIB, complete=False)
         code, out, _ = self.check("name,max_peak\na,20MiB\nb,20MiB\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertRegex(out, r"a .* ok")
         self.assertRegex(out, r"b .* INCOMPLETE")
 
@@ -294,7 +317,7 @@ class FormatTest(TmpDirTestCase):
         write_record(self.records, "app.100.csv", peak=30 * MIB, complete=False)
         write_record(self.records, "low.101.csv", peak=1 * MIB, complete=False)
         code, out, _ = self.check("name,max_peak\napp,20MiB\nlow,20MiB\n", "json")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         app, low = json.loads(out)["budgets"]
         self.assertEqual(app["over"], [{"what": "peak", "bytes": 10 * MIB, "is_minimum": True}])
         self.assertEqual((low["status"], low["peak_is_minimum"], low["live"]), ("incomplete", True, None))
@@ -312,7 +335,7 @@ class FormatTest(TmpDirTestCase):
 
     def test_json_without_a_record(self):
         code, out, _ = self.check("name,max_peak\napp,20MiB\n", "json")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertEqual(json.loads(out)["budgets"][0]["status"], "no_record")
 
     def test_markdown(self):
@@ -320,7 +343,7 @@ class FormatTest(TmpDirTestCase):
         write_record(self.records, "big.101.csv", peak=30 * MIB)
         write_record(self.records, "cut.102.csv", peak=1 * MIB, complete=False)
         code, out, _ = self.check("name,max_peak\napp,20MiB\nbig,20MiB\ncut,20MiB\nnone,1MiB\n", "markdown")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertEqual(
             out.splitlines(),
             [
@@ -382,8 +405,18 @@ class BaselineTest(TmpDirTestCase):
     def test_name_missing_from_baseline_is_an_error(self):
         write_record(self.records, "app.2.csv")
         code, out, _ = self.check("name,max_peak\napp,+5%\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("NO BASELINE", out)
+
+    def test_allow_missing_baseline(self):
+        write_record(self.base, "a.1.csv")
+        write_record(self.records, "a.2.csv")
+        write_record(self.records, "new.3.csv")
+        code, out, _ = self.check("name,max_peak\na,+5%\nnew,+5%\n", "--allow-missing")
+        self.assertEqual(code, 0)
+        self.assertIn("NO BASELINE (allowed)", out)
+        write_record(self.base, "new.1.csv", magic="# heapline 3")
+        self.assertEqual(self.check("name,max_peak\na,+5%\nnew,+5%\n", "--allow-missing")[0], 3)
 
     def test_other_limits_hold_without_a_baseline(self):
         write_record(self.records, "app.2.csv", live=2 * MIB)
@@ -415,14 +448,14 @@ class BaselineTest(TmpDirTestCase):
         self.assertIn("+5% of at least 100.0 MiB", out)
         write_record(self.records, "app.3.csv", peak=110 * MIB)
         code, out, _ = self.check("name,max_peak\napp,+5%\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("INCOMPLETE: baseline app.1.csv did not exit", out)
 
     def test_unreadable_baseline_record_is_reported(self):
         write_record(self.base, "app.1.csv", magic="# heapline 3")
         write_record(self.records, "app.2.csv")
         code, _, err = self.check("name,max_peak\napp,+5%\n")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertIn("baseline", err)
 
     def test_bad_percentages(self):

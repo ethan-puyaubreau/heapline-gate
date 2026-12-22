@@ -113,7 +113,7 @@ none, and let it pass. To measure again, remove the directory or use another.
 
 `--format json` prints the results as one JSON object, for scripts: the exit
 code, one entry per budget (its status, one of `ok`, `fail`, `incomplete`,
-`no_record` or `no_baseline`, with the sizes and the excess in bytes) and the
+`no_record`, `no_baseline` or `allowed`, with the sizes and the excess in bytes) and the
 records without a budget. The exit codes are the same, and messages stay on
 stderr. A misuse, such as a bad budget file, prints nothing on stdout.
 
@@ -128,7 +128,18 @@ heapline-gate check --budgets budgets.csv --records records --format markdown >>
 |---|---|
 | 0 | every budget is respected |
 | 1 | a budget is exceeded |
-| 2 | nothing could be checked: no valid record, a budget without a record or without a baseline, a budget left `INCOMPLETE`, or a bad budget file |
+| 2 | `check` was misused: a bad budget file, a relative budget without `--baseline`, a path that is not a directory |
+| 3 | a budget could not be checked: it has no record or no baseline, or is left `INCOMPLETE` |
+
+Versions up to 0.3.0 gave 2 for both. Code 3 wins over 1: some budget is
+unknown, whatever the others say.
+
+`--allow-missing` accepts a budget without a record or a baseline, shown as
+`NO RECORD (allowed)`, for a job that does not build every program every time.
+At least one budget must still be checked. A budget left `INCOMPLETE`, or whose
+record exists but cannot be read, is not accepted. A process that dies before
+heapline writes anything looks like a program that was not run, so do not
+ignore the exit code of `run`.
 
 A gate that saw nothing never passes. Records that are skipped (unknown
 version, truncated, a negative heap) are named on stderr, as are records
@@ -139,7 +150,7 @@ last snapshot heapline took of it (heapline 0.6 and later, once its heap
 peak reached 16 MiB). Its true peak is at least the one recorded. So a
 snapshot over its budget fails it, and the excess is shown as a minimum. A
 snapshot within its budget proves nothing, and the budget is reported as
-`INCOMPLETE` (exit code 2), even when other processes of the same name exit
+`INCOMPLETE` (exit code 3), even when other processes of the same name exit
 well within it:
 
 ```
@@ -171,8 +182,8 @@ server,512MiB,1MiB
 heapline-gate check --budgets budgets.csv --records records --baseline base-records
 ```
 
-A relative budget without `--baseline`, or whose name has no record in the
-baseline (`NO BASELINE`), gives exit code 2. `max_live` and `max_rss` stay
+A relative budget without `--baseline` gives exit code 2; one whose name has
+no record in the baseline (`NO BASELINE`) gives 3. `max_live` and `max_rss` stay
 sizes, and are checked even without a record in the baseline.
 When the baseline holds a snapshot, the limit is a minimum: a peak within it
 passes, a peak above it is `INCOMPLETE`.
@@ -248,7 +259,7 @@ RPM packages on x86_64 and aarch64, every week as well as on each change.
   a margin in the budget.
 - A process killed before its heap peak reached 16 MiB, or run with heapline
   0.5 or `HEAPLINE_SNAPSHOT=0`, writes no record, so its budget reports
-  `NO RECORD` (exit code 2), not a pass. One killed later leaves a snapshot:
+  `NO RECORD` (exit code 3), not a pass. One killed later leaves a snapshot:
   `FAIL` or `INCOMPLETE`, never a pass.
 
 ## License
