@@ -113,6 +113,13 @@ code, one entry per budget (its status, one of `ok`, `fail`, `incomplete`,
 records without a budget. The exit codes are the same, and messages stay on
 stderr. A misuse, such as a bad budget file, prints nothing on stdout.
 
+`--format markdown` prints a table. In GitHub Actions, append it to the job
+summary:
+
+```
+heapline-gate check --budgets budgets.csv --records records --format markdown >> "$GITHUB_STEP_SUMMARY"
+```
+
 | Exit code | Meaning |
 |---|---|
 | 0 | every budget is respected |

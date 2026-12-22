@@ -268,6 +268,24 @@ class FormatTest(TmpDirTestCase):
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out)["budgets"][0]["status"], "no_record")
 
+    def test_markdown(self):
+        write_record(self.records, "app.100.csv", peak=10 * MIB)
+        write_record(self.records, "big.101.csv", peak=30 * MIB)
+        write_record(self.records, "cut.102.csv", peak=1 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak\napp,20MiB\nbig,20MiB\ncut,20MiB\nnone,1MiB\n", "markdown")
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "| Name | Peak | Budget | Result |",
+                "|---|---|---|---|",
+                "| `app` | 10.0 MiB | 20.0 MiB | :white_check_mark: ok |",
+                "| `big` | 30.0 MiB | 20.0 MiB | :x: FAIL: peak over by 10.0 MiB |",
+                "| `cut` | >=1.0 MiB | 20.0 MiB | :warning: INCOMPLETE: cut.102.csv did not exit (killed?) |",
+                "| `none` |  |  | :warning: NO RECORD |",
+            ],
+        )
+
     def test_unknown_format(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             main(["check", "--budgets", "b", "--records", "r", "--format", "xml"])

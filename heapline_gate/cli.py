@@ -180,6 +180,19 @@ def text_report(results):
     return "\n".join(lines)
 
 
+def markdown_report(results):
+    marks = {"ok": ":white_check_mark:", "fail": ":x:"}
+    lines = ["| Name | Peak | Budget | Result |", "|---|---|---|---|"]
+    for r in results:
+        peak = budget = ""
+        if r["status"] not in ("no_record", "no_baseline"):
+            peak, budget = shown_peak(r), size(r["max_peak"]) + margin(r)
+        # As code: a name such as __main__ would otherwise turn bold.
+        cells = ("`%s`" % r["name"], peak, budget, "%s %s" % (marks.get(r["status"], ":warning:"), r["verdict"]))
+        lines.append("| %s |" % " | ".join(cells))
+    return "\n".join(lines)
+
+
 def cmd_check(args):
     try:
         budgets = read_budgets(args.budgets)
@@ -214,6 +227,8 @@ def cmd_check(args):
 
     if args.format == "json":
         print(json.dumps({"exit_code": code, "budgets": results, "records_without_budget": unbudgeted}, indent=2))
+    elif args.format == "markdown":
+        print(markdown_report(results))
     else:
         print(text_report(results))
     if unbudgeted:
@@ -339,7 +354,8 @@ def main(argv=None):
     check.add_argument("--records", required=True, help="directory written by run")
     check.add_argument("--baseline", help="directory of records that +N%% budgets are relative to")
     check.add_argument(
-        "--format", choices=("text", "json"), default="text", help="how to print the results on stdout (default: text)"
+        "--format", choices=("text", "json", "markdown"), default="text",
+        help="how to print the results on stdout (default: text); markdown is a table for $GITHUB_STEP_SUMMARY",
     )
     check.set_defaults(func=cmd_check)
 
