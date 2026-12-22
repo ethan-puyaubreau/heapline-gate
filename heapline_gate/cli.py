@@ -128,17 +128,16 @@ def evaluate(budgets, records, baseline):
         # The limit is exact unless the baseline holds a snapshot; it is then
         # a lower bound, which a peak below it still respects.
         exact_limit = True
-        if percent is not None:
-            theirs = records_of(name, baseline)
-            if not theirs:
-                result.update(status="no_baseline", verdict="NO BASELINE")
-                continue
+        theirs = records_of(name, baseline)
+        no_baseline = percent is not None and not theirs
+        if percent is not None and theirs:
             base_peak = max(r.peak_heap_bytes for r in theirs)
             max_peak = int(base_peak * (100 + percent) / 100)
             exact_limit = not snapshots(theirs)
             result.update(max_peak=max_peak, baseline_peak=base_peak, baseline_is_minimum=not exact_limit)
         over, unknown = [], []
-        if peak > max_peak:
+        # Without a baseline there is no limit on the peak, but the others hold.
+        if max_peak is not None and peak > max_peak:
             if exact_limit:
                 over.append(("peak", peak - max_peak, bool(killed)))
             else:
@@ -158,6 +157,8 @@ def evaluate(budgets, records, baseline):
             # The excess, not both sizes: rounded, they may read the same.
             excess = ["%s over by %s%s" % (what, "at least " if minimum else "", size(n)) for what, n, minimum in over]
             result.update(status="fail", verdict="FAIL: " + "; ".join(excess))
+        elif no_baseline:
+            result.update(status="no_baseline", verdict="NO BASELINE")
         elif unknown:
             result.update(status="incomplete", verdict="INCOMPLETE: " + "; ".join(unknown))
         else:
@@ -165,8 +166,31 @@ def evaluate(budgets, records, baseline):
     return results, claimed
 
 
+def unreadable(directory, records):
+    """File names of the records of DIRECTORY that read_records skipped."""
+    read = {r.path.name for r in records}
+    return [p.name for p in Path(directory).glob("*.csv") if p.name not in read]
+
+
+def allow_missing(results, skipped):
+    """Mark the budgets without a record or a baseline as allowed.
+
+    A budget with a file in SKIPPED stays missing: its program did run, and a
+    process killed while heapline opened the record leaves an empty file.
+    """
+    for r in results:
+        if r["status"] in ("no_record", "no_baseline"):
+            pattern = record_name(r["name"])
+            if not any(pattern.fullmatch(name) for name in skipped):
+                r.update(status="allowed", verdict=r["verdict"] + " (allowed)")
+
+
 def shown_peak(result):
     return (">=" if result["peak_is_minimum"] else "") + size(result["peak"])
+
+
+def shown_limit(result):
+    return "none" if result["max_peak"] is None else size(result["max_peak"])
 
 
 def margin(result):
@@ -180,12 +204,12 @@ def margin(result):
 def text_report(results):
     lines = []
     for r in results:
-        if r["status"] in ("no_record", "no_baseline"):
+        if r["status"] in ("no_record", "no_baseline", "allowed"):
             lines.append("%-30s %s" % (r["name"], r["verdict"]))
         else:
             lines.append(
                 "%-30s peak %-10s budget %-10s %s%s"
-                % (r["name"], shown_peak(r), size(r["max_peak"]), r["verdict"], margin(r))
+                % (r["name"], shown_peak(r), shown_limit(r), r["verdict"], margin(r))
             )
     return "\n".join(lines)
 
@@ -195,8 +219,8 @@ def markdown_report(results):
     lines = ["| Name | Peak | Budget | Result |", "|---|---|---|---|"]
     for r in results:
         peak = budget = ""
-        if r["status"] not in ("no_record", "no_baseline"):
-            peak, budget = shown_peak(r), size(r["max_peak"]) + margin(r)
+        if r["status"] not in ("no_record", "no_baseline", "allowed"):
+            peak, budget = shown_peak(r), shown_limit(r) + margin(r)
         # As code: a name such as __main__ would otherwise turn bold.
         cells = ("`%s`" % r["name"], peak, budget, "%s %s" % (marks.get(r["status"], ":warning:"), r["verdict"]))
         lines.append("| %s |" % " | ".join(cells))
@@ -228,10 +252,15 @@ def cmd_check(args):
 
     results, claimed = evaluate(budgets, records, baseline)
     unbudgeted = sorted(r.path.name for r in records if r.path not in claimed)
+    if args.allow_missing:
+        skipped = unreadable(args.records, records)
+        if args.baseline:
+            skipped += unreadable(args.baseline, baseline)
+        allow_missing(results, skipped)
     statuses = {r["status"] for r in results}
-    # A gate that saw nothing must not pass.
-    if statuses & {"incomplete", "no_record", "no_baseline"}:
-        code = 2
+    # A gate that saw nothing must not pass, even if every miss is allowed.
+    if statuses & {"incomplete", "no_record", "no_baseline"} or statuses == {"allowed"}:
+        code = 3
     else:
         code = 1 if "fail" in statuses else 0
 
@@ -363,6 +392,10 @@ def main(argv=None):
     check.add_argument("--budgets", required=True, help="CSV: name,max_peak[,max_live][,max_rss]")
     check.add_argument("--records", required=True, help="directory written by run")
     check.add_argument("--baseline", help="directory of records that +N%% budgets are relative to")
+    check.add_argument(
+        "--allow-missing", action="store_true",
+        help="accept a budget without a record or a baseline, as long as another one is checked",
+    )
     check.add_argument(
         "--format", choices=("text", "json", "markdown"), default="text",
         help="how to print the results on stdout (default: text); markdown is a table for $GITHUB_STEP_SUMMARY",
