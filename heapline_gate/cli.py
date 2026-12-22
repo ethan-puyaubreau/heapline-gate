@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import json
 import os
 import re
 import subprocess
@@ -211,7 +212,10 @@ def cmd_check(args):
     else:
         code = 1 if "fail" in statuses else 0
 
-    print(text_report(results))
+    if args.format == "json":
+        print(json.dumps({"exit_code": code, "budgets": results, "records_without_budget": unbudgeted}, indent=2))
+    else:
+        print(text_report(results))
     if unbudgeted:
         print("heapline-gate: records without a budget: %s" % ", ".join(unbudgeted), file=sys.stderr)
     return code
@@ -334,6 +338,9 @@ def main(argv=None):
     check.add_argument("--budgets", required=True, help="CSV: name,max_peak[,max_live]")
     check.add_argument("--records", required=True, help="directory written by run")
     check.add_argument("--baseline", help="directory of records that +N%% budgets are relative to")
+    check.add_argument(
+        "--format", choices=("text", "json"), default="text", help="how to print the results on stdout (default: text)"
+    )
     check.set_defaults(func=cmd_check)
 
     args = parser.parse_args(argv)

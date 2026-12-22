@@ -107,6 +107,12 @@ of all the records of a name. `check` reads only files named that way.
 records of that name: an old record would stand in for a run that writes
 none, and let it pass. To measure again, remove the directory or use another.
 
+`--format json` prints the results as one JSON object, for scripts: the exit
+code, one entry per budget (its status, one of `ok`, `fail`, `incomplete`,
+`no_record` or `no_baseline`, with the sizes and the excess in bytes) and the
+records without a budget. The exit codes are the same, and messages stay on
+stderr. A misuse, such as a bad budget file, prints nothing on stdout.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | every budget is respected |

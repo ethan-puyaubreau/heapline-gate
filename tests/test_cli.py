@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import os
 import re
 import subprocess
@@ -7,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from heapline_gate.cli import find_lib, parse_size, read_budgets, size
+from heapline_gate.cli import find_lib, main, parse_size, read_budgets, size
 from helpers import run_main, write_record
 
 MIB = 2**20
@@ -205,6 +208,69 @@ class CheckTest(TmpDirTestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.check(text)[0], 2)
+
+
+class FormatTest(TmpDirTestCase):
+    def check(self, budgets_text, fmt, *extra):
+        return run_main(
+            "check", "--budgets", self.budgets(budgets_text), "--records", str(self.records), "--format", fmt, *extra,
+        )
+
+    def test_text_is_the_default(self):
+        write_record(self.records, "app.100.csv", peak=10 * MIB)
+        text = "name,max_peak\napp,20MiB\n"
+        self.assertEqual(TmpDirTestCase.check(self, text), self.check(text, "text"))
+
+    def test_json(self):
+        write_record(self.records, "app.100.csv", peak=30 * MIB, live=2 * MIB)
+        write_record(self.records, "stray.101.csv")
+        code, out, _ = self.check("name,max_peak,max_live\napp,20MiB,1MiB\n", "json")
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertEqual(report["exit_code"], 1)
+        self.assertEqual(report["records_without_budget"], ["stray.101.csv"])
+        (budget,) = report["budgets"]
+        self.assertEqual(budget["name"], "app")
+        self.assertEqual(budget["status"], "fail")
+        self.assertEqual(budget["peak"], 30 * MIB)
+        self.assertEqual(budget["max_peak"], 20 * MIB)
+        self.assertEqual(budget["live"], 2 * MIB)
+        self.assertEqual(
+            budget["over"],
+            [
+                {"what": "peak", "bytes": 10 * MIB, "is_minimum": False},
+                {"what": "live at exit", "bytes": MIB, "is_minimum": False},
+            ],
+        )
+
+    def test_json_snapshot(self):
+        write_record(self.records, "app.100.csv", peak=30 * MIB, complete=False)
+        write_record(self.records, "low.101.csv", peak=1 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak\napp,20MiB\nlow,20MiB\n", "json")
+        self.assertEqual(code, 2)
+        app, low = json.loads(out)["budgets"]
+        self.assertEqual(app["over"], [{"what": "peak", "bytes": 10 * MIB, "is_minimum": True}])
+        self.assertEqual((low["status"], low["peak_is_minimum"], low["live"]), ("incomplete", True, None))
+        self.assertIn("low.101.csv", low["verdict"])
+
+    def test_json_relative_budget(self):
+        base = self.dir / "base"
+        base.mkdir()
+        write_record(base, "app.1.csv", peak=1000)
+        write_record(self.records, "app.2.csv", peak=1100)
+        code, out, _ = self.check("name,max_peak\napp,+12.5%\n", "json", "--baseline", str(base))
+        self.assertEqual(code, 0)
+        (app,) = json.loads(out)["budgets"]
+        self.assertEqual((app["baseline_peak"], app["margin_percent"], app["max_peak"]), (1000, 12.5, 1125))
+
+    def test_json_without_a_record(self):
+        code, out, _ = self.check("name,max_peak\napp,20MiB\n", "json")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["budgets"][0]["status"], "no_record")
+
+    def test_unknown_format(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            main(["check", "--budgets", "b", "--records", "r", "--format", "xml"])
 
 
 class BaselineTest(TmpDirTestCase):
