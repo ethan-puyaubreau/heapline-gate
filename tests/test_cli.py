@@ -93,6 +93,53 @@ class CheckTest(TmpDirTestCase):
         code, _, _ = self.check("name,max_peak,max_live\na,20MiB,\nb,20MiB,1MiB\n")
         self.assertEqual(code, 0)
 
+    def test_rss_budget(self):
+        write_record(self.records, "app.100.csv", rss=1 * MIB)
+        write_record(self.records, "app.101.csv", rss=30 * MIB)
+        # The boundary passes.
+        self.assertEqual(self.check("name,max_peak,max_rss\napp,20MiB,30MiB\n")[0], 0)
+        code, out, _ = self.check("name,max_peak,max_rss\napp,20MiB,16MiB\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: resident set over by 14.0 MiB", out)
+
+    def test_rss_budget_is_optional_per_row(self):
+        write_record(self.records, "a.100.csv", rss=999 * MIB)
+        write_record(self.records, "b.101.csv", rss=999 * MIB)
+        code, _, _ = self.check("name,max_peak,max_live,max_rss\na,20MiB,,\nb,20MiB,,1GiB\n")
+        self.assertEqual(code, 0)
+
+    def test_all_limits_are_reported_together(self):
+        write_record(self.records, "app.100.csv", peak=30 * MIB, live=2 * MIB, rss=40 * MIB)
+        code, out, _ = self.check("name,max_peak,max_live,max_rss\napp,20MiB,1MiB,32MiB\n")
+        self.assertEqual(code, 1)
+        self.assertIn("peak over by 10.0 MiB; live at exit over by 1.0 MiB; resident set over by 8.0 MiB", out)
+
+    def test_snapshot_rss_is_a_lower_bound(self):
+        write_record(self.records, "app.100.csv", rss=30 * MIB, complete=False)
+        code, out, _ = self.check("name,max_peak,max_rss\napp,20MiB,16MiB\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: resident set over by at least 14.0 MiB", out)
+        code, out, _ = self.check("name,max_peak,max_rss\napp,20MiB,64MiB\n")
+        self.assertEqual(code, 2)
+        self.assertIn("INCOMPLETE", out)
+
+    def test_record_without_rss_cannot_meet_an_rss_budget(self):
+        write_record(self.records, "app.100.csv", rss=1 * MIB)
+        write_record(self.records, "app.101.csv", peak=2 * MIB, rss=-1)
+        code, out, _ = self.check("name,max_peak,max_rss\napp,20MiB,16MiB\n")
+        self.assertEqual(code, 2)
+        self.assertIn("INCOMPLETE: no resident set size in app.101.csv", out)
+        # It does not hide a limit that is exceeded.
+        self.assertEqual(self.check("name,max_peak,max_rss\napp,1MiB,16MiB\n")[0], 1)
+        # Without max_rss the missing figure does not matter.
+        self.assertEqual(self.check("name,max_peak\napp,20MiB\n")[0], 0)
+
+    def test_bad_rss_budget(self):
+        write_record(self.records, "app.100.csv")
+        code, _, err = self.check("name,max_peak,max_rss\napp,20MiB,lots\n")
+        self.assertEqual(code, 2)
+        self.assertIn("bad size", err)
+
     def test_comments_in_budgets(self):
         write_record(self.records, "app.100.csv")
         self.assertEqual(self.check("# memory budgets\nname,max_peak\napp,20MiB\n")[0], 0)
@@ -630,6 +677,14 @@ class ContractTests:
         self.run_app()
         code, out, err = run_main("check", "--budgets", self.budgets("name,max_peak\nalloc,512MiB\n"), "--records", str(self.records / "sub"))
         self.assertEqual((code, err), (0, ""), out)
+
+    def test_resident_set_budget(self):
+        self.run_app()
+        for limit, expected in (("1MiB", 1), ("4GiB", 0)):
+            with self.subTest(limit=limit):
+                budgets = self.budgets("name,max_peak,max_rss\nalloc,512MiB,%s\n" % limit)
+                code, out, err = run_main("check", "--budgets", budgets, "--records", str(self.records / "sub"))
+                self.assertEqual((code, err), (expected, ""), out)
 
     def test_run_leaves_the_callers_environment_alone(self):
         self.run_app()

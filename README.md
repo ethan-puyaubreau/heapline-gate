@@ -79,16 +79,20 @@ linker finds none, `run` exits with code 2 before starting the command.
 `budgets.csv`:
 
 ```
-name,max_peak,max_live
-parser,64MiB,
-server,512MiB,1MiB
+name,max_peak,max_live,max_rss
+parser,64MiB,,
+server,512MiB,1MiB,1GiB
 ```
 
-The first line that is not a comment (`#`) is the header; `max_live` may be
-left out of it. Sizes are bytes or use `B`, `KiB`, `MiB`, `GiB`, `TiB`.
+The first line that is not a comment (`#`) is the header; `max_live` and
+`max_rss` may be left out of it. Sizes are bytes or use `B`, `KiB`, `MiB`,
+`GiB`, `TiB`.
 `max_live` is optional and limits the heap still in use at exit; it hints at
 a leak but proves nothing, since a program may keep data until it exits on
-purpose.
+purpose. `max_rss` is optional and limits the peak resident set size
+(heapline's `vmhwm_bytes`), which also counts what is not heap: mapped files,
+thread stacks, memory taken straight from the kernel. A process whose resident
+set size is unknown leaves the budget `INCOMPLETE`.
 
 `check` prints one line per budget:
 
@@ -168,7 +172,8 @@ heapline-gate check --budgets budgets.csv --records records --baseline base-reco
 ```
 
 A relative budget without `--baseline`, or whose name has no record in the
-baseline (`NO BASELINE`), gives exit code 2. `max_live` stays a size.
+baseline (`NO BASELINE`), gives exit code 2. `max_live` and `max_rss` stay
+sizes.
 When the baseline holds a snapshot, the limit is a minimum: a peak within it
 passes, a peak above it is `INCOMPLETE`.
 
