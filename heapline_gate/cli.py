@@ -34,10 +34,10 @@ def parse_peak(text):
 
 
 def read_budgets(path):
-    """Read name,max_peak[,max_live] rows; lines starting with # are comments.
+    """Read name,max_peak[,max_live][,max_rss] rows; lines starting with # are comments.
 
     Returns (name, max_peak bytes or None, percent over the baseline or None,
-    max_live bytes or None) tuples.
+    max_live bytes or None, max_rss bytes or None) tuples.
     """
     # utf-8-sig: spreadsheets on Windows save a byte order mark.
     with open(path, newline="", encoding="utf-8-sig") as f:
@@ -54,7 +54,8 @@ def read_budgets(path):
             raise ValueError("%s: %s has two budgets" % (path, name))
         max_peak, percent = parse_peak(row["max_peak"] or "")
         live = (row.get("max_live") or "").strip()
-        budgets.append((name, max_peak, percent, parse_size(live) if live else None))
+        rss = (row.get("max_rss") or "").strip()
+        budgets.append((name, max_peak, percent, parse_size(live) if live else None, parse_size(rss) if rss else None))
     # With no budget, every record would go unchecked and the gate pass.
     if not budgets:
         raise ValueError("%s: no budget" % path)
@@ -92,13 +93,13 @@ def evaluate(budgets, records, baseline):
 
     claimed = set()
     results = []
-    for name, max_peak, percent, max_live in budgets:
+    for name, max_peak, percent, max_live, max_rss in budgets:
         result = {
             "name": name,
             "status": "no_record",
             "verdict": "NO RECORD",
             "peak": None,
-            # True when the peak comes with a snapshot: it is a lower bound.
+            # True when a process left a snapshot: the peak is a lower bound.
             "peak_is_minimum": False,
             "max_peak": max_peak,
             "baseline_peak": None,
@@ -106,6 +107,8 @@ def evaluate(budgets, records, baseline):
             "margin_percent": None if percent is None else float(percent),
             "live": None,
             "max_live": max_live,
+            "rss": None,
+            "max_rss": max_rss,
             "over": [],
         }
         results.append(result)
@@ -120,7 +123,8 @@ def evaluate(budgets, records, baseline):
         peak = max(r.peak_heap_bytes for r in mine)
         # A snapshot's live heap is not the one at exit.
         live = max((r.live_heap_at_exit_bytes for r in mine if r.complete), default=None)
-        result.update(peak=peak, peak_is_minimum=bool(killed), live=live)
+        rss = max((r.vmhwm_bytes for r in mine if r.vmhwm_bytes is not None), default=None)
+        result.update(peak=peak, peak_is_minimum=bool(killed), live=live, rss=rss)
         # The limit is exact unless the baseline holds a snapshot; it is then
         # a lower bound, which a peak below it still respects.
         exact_limit = True
@@ -141,6 +145,12 @@ def evaluate(budgets, records, baseline):
                 unknown.append("baseline %s did not exit (killed?)" % ", ".join(snapshots(theirs)))
         if max_live is not None and live is not None and live > max_live:
             over.append(("live at exit", live - max_live, False))
+        if max_rss is not None:
+            no_rss = [r.path.name for r in mine if r.vmhwm_bytes is None]
+            if rss is not None and rss > max_rss:
+                over.append(("resident set", rss - max_rss, bool(killed or no_rss)))
+            elif no_rss:
+                unknown.append("no resident set size in %s" % ", ".join(no_rss))
         if killed and not over:
             unknown.append("%s did not exit (killed?)" % ", ".join(killed))
         result["over"] = [{"what": what, "bytes": n, "is_minimum": minimum} for what, n, minimum in over]
@@ -199,7 +209,7 @@ def cmd_check(args):
     except (OSError, ValueError) as e:
         print("heapline-gate: %s" % e, file=sys.stderr)
         return 2
-    relative = [name for name, _, percent, _ in budgets if percent is not None]
+    relative = [name for name, _, percent, _, _ in budgets if percent is not None]
     if relative and not args.baseline:
         print("heapline-gate: relative budgets need --baseline: %s" % ", ".join(relative), file=sys.stderr)
         return 2
@@ -350,7 +360,7 @@ def main(argv=None):
     run.set_defaults(func=cmd_run)
 
     check = sub.add_parser("check", help="compare records with a budget file")
-    check.add_argument("--budgets", required=True, help="CSV: name,max_peak[,max_live]")
+    check.add_argument("--budgets", required=True, help="CSV: name,max_peak[,max_live][,max_rss]")
     check.add_argument("--records", required=True, help="directory written by run")
     check.add_argument("--baseline", help="directory of records that +N%% budgets are relative to")
     check.add_argument(

@@ -9,8 +9,9 @@ left before it was killed (by the OOM killer, for instance). It is read, with
 complete set to False, since its peak is a lower bound of the true one.
 """
 
+import re
 from pathlib import Path
-from typing import List, NamedTuple, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
 MAGIC = "# heapline 2"
 MAGIC_V1 = "# heapline 1"
@@ -38,6 +39,9 @@ class Record(NamedTuple):
     # False for a snapshot: the peak is a lower bound, and the live heap is
     # not the one at exit.
     complete: bool = True
+    # Peak resident set size, a lower bound too in a snapshot. None when
+    # heapline could not read it.
+    vmhwm_bytes: Optional[int] = None
 
 
 def read_record(path) -> Record:
@@ -75,7 +79,9 @@ def read_record(path) -> Record:
     # A negative heap would pass any budget.
     if peak < 0 or live < 0:
         raise ValueError("peak or live heap is negative")
-    return Record(path, peak, live, complete == "1")
+    # heapline writes -1 when /proc/self/status has no VmHWM.
+    vmhwm = row["vmhwm_bytes"]
+    return Record(path, peak, live, complete == "1", int(vmhwm) if re.fullmatch("[0-9]+", vmhwm) else None)
 
 
 def read_records(directory) -> Tuple[List[Record], List[str]]:
