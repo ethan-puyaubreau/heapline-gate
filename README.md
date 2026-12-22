@@ -250,6 +250,16 @@ runs them without `--lib`, against the installed package; on RHEL 8, use
 against the latest release of heapline, its main branch, and its Debian and
 RPM packages on x86_64 and aarch64, every week as well as on each change.
 
+CI also checks lint, types and coverage. On Python 3.11 or later:
+
+```
+python3 -m pip install -e ".[dev]"
+ruff check . && mypy
+coverage run -m unittest discover -s tests && coverage report
+```
+
+The code must stay valid on Python 3.8, which `ruff` checks.
+
 ## Limits
 
 - Statically linked programs and programs using another allocator (jemalloc,
