@@ -290,7 +290,7 @@ def find_lib(env):
     try:
         trace = subprocess.run(
             [sys.executable, "-c", ""], env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            capture_output=True, timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "cannot ask the dynamic linker: %s" % e
@@ -339,7 +339,7 @@ def cmd_run(args):
             file=sys.stderr,
         )
         return 2
-    name =args.name or os.path.basename(command[0])
+    name = args.name or os.path.basename(command[0])
     # heapline expands % sequences and does not create directories, so such
     # a name would never give a record that check finds.
     if not re.fullmatch(r"[\w.+-]+", name):
