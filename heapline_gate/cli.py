@@ -9,13 +9,19 @@ import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
-from .records import read_records
+from .records import Record, read_records
+
+# name, max_peak bytes, percent over the baseline, max_live bytes, max_rss bytes
+Budget = Tuple[str, Optional[int], Optional[Fraction], Optional[int], Optional[int]]
+# One budget of the JSON report: see evaluate.
+Result = Dict[str, Any]
 
 UNITS = {"B": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30, "TiB": 2**40}
 
 
-def parse_size(text):
+def parse_size(text: str) -> int:
     """'1048576', '512MiB' or '1.5GiB' to a number of bytes."""
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(B|KiB|MiB|GiB|TiB)?\s*", text)
     if not m:
@@ -24,7 +30,7 @@ def parse_size(text):
     return int(Fraction(m.group(1)) * UNITS[m.group(2) or "B"])
 
 
-def parse_peak(text):
+def parse_peak(text: str) -> Tuple[Optional[int], Optional[Fraction]]:
     """A size, or '+5%' over the baseline: returns (bytes, None) or (None, percent)."""
     m = re.fullmatch(r"\s*\+(\d+(?:\.\d+)?)%\s*", text)
     if m:
@@ -33,7 +39,7 @@ def parse_peak(text):
     return parse_size(text), None
 
 
-def read_budgets(path):
+def read_budgets(path: str) -> List[Budget]:
     """Read name,max_peak[,max_live][,max_rss] rows; lines starting with # are comments.
 
     Returns (name, max_peak bytes or None, percent over the baseline or None,
@@ -45,7 +51,7 @@ def read_budgets(path):
     reader = csv.DictReader(lines)
     if not reader.fieldnames or not {"name", "max_peak"} <= set(reader.fieldnames):
         raise ValueError("%s: the header must contain name and max_peak" % path)
-    budgets = []
+    budgets: List[Budget] = []
     for row in reader:
         name = row["name"].strip()
         if not name:
@@ -62,12 +68,12 @@ def read_budgets(path):
     return budgets
 
 
-def record_name(name):
+def record_name(name: str) -> "re.Pattern[str]":
     """The file names run gives the records of NAME: NAME.PID.csv."""
     return re.compile(re.escape(name) + r"\.\d+\.csv")
 
 
-def size(n):
+def size(n: int) -> str:
     """1536 to '1.5 KiB': the largest unit that keeps the number at 1 or more."""
     for unit in ("TiB", "GiB", "MiB", "KiB"):
         if n >= UNITS[unit]:
@@ -75,7 +81,9 @@ def size(n):
     return "%d B" % n
 
 
-def evaluate(budgets, records, baseline):
+def evaluate(
+    budgets: List[Budget], records: List[Record], baseline: List[Record]
+) -> Tuple[List[Result], Set[Path]]:
     """Compare every budget with the records of its name.
 
     Returns (results, claimed): one dict per budget, and the paths of the
@@ -84,17 +92,17 @@ def evaluate(budgets, records, baseline):
     """
 
     # Anything else in the directory is not ours.
-    def records_of(name, among):
+    def records_of(name: str, among: List[Record]) -> List[Record]:
         pattern = record_name(name)
         return [r for r in among if pattern.fullmatch(r.path.name)]
 
-    def snapshots(among):
+    def snapshots(among: List[Record]) -> List[str]:
         return [r.path.name for r in among if not r.complete]
 
-    claimed = set()
-    results = []
+    claimed: Set[Path] = set()
+    results: List[Result] = []
     for name, max_peak, percent, max_live, max_rss in budgets:
-        result = {
+        result: Result = {
             "name": name,
             "status": "no_record",
             "verdict": "NO RECORD",
@@ -135,7 +143,8 @@ def evaluate(budgets, records, baseline):
             max_peak = int(base_peak * (100 + percent) / 100)
             exact_limit = not snapshots(theirs)
             result.update(max_peak=max_peak, baseline_peak=base_peak, baseline_is_minimum=not exact_limit)
-        over, unknown = [], []
+        over: List[Tuple[str, int, bool]] = []
+        unknown: List[str] = []
         # Without a baseline there is no limit on the peak, but the others hold.
         if max_peak is not None and peak > max_peak:
             if exact_limit:
@@ -166,13 +175,13 @@ def evaluate(budgets, records, baseline):
     return results, claimed
 
 
-def unreadable(directory, records):
+def unreadable(directory: str, records: List[Record]) -> List[str]:
     """File names of the records of DIRECTORY that read_records skipped."""
     read = {r.path.name for r in records}
     return [p.name for p in Path(directory).glob("*.csv") if p.name not in read]
 
 
-def allow_missing(results, skipped):
+def allow_missing(results: List[Result], skipped: List[str]) -> None:
     """Mark the budgets without a record or a baseline as allowed.
 
     A budget with a file in SKIPPED stays missing: its program did run, and a
@@ -185,15 +194,15 @@ def allow_missing(results, skipped):
                 r.update(status="allowed", verdict=r["verdict"] + " (allowed)")
 
 
-def shown_peak(result):
+def shown_peak(result: Result) -> str:
     return (">=" if result["peak_is_minimum"] else "") + size(result["peak"])
 
 
-def shown_limit(result):
+def shown_limit(result: Result) -> str:
     return "none" if result["max_peak"] is None else size(result["max_peak"])
 
 
-def margin(result):
+def margin(result: Result) -> str:
     """' (+5% of 10.0 MiB)' for a budget relative to the baseline, else ''."""
     if result["baseline_peak"] is None:
         return ""
@@ -201,7 +210,7 @@ def margin(result):
     return " (+%g%% of %s%s)" % (result["margin_percent"], at_least, size(result["baseline_peak"]))
 
 
-def text_report(results):
+def text_report(results: List[Result]) -> str:
     lines = []
     for r in results:
         if r["status"] in ("no_record", "no_baseline", "allowed"):
@@ -214,7 +223,7 @@ def text_report(results):
     return "\n".join(lines)
 
 
-def markdown_report(results):
+def markdown_report(results: List[Result]) -> str:
     marks = {"ok": ":white_check_mark:", "fail": ":x:"}
     lines = ["| Name | Peak | Budget | Result |", "|---|---|---|---|"]
     for r in results:
@@ -227,7 +236,7 @@ def markdown_report(results):
     return "\n".join(lines)
 
 
-def cmd_check(args):
+def cmd_check(args: argparse.Namespace) -> int:
     try:
         budgets = read_budgets(args.budgets)
     except (OSError, ValueError) as e:
@@ -242,13 +251,13 @@ def cmd_check(args):
             print("heapline-gate: %s is not a directory" % directory, file=sys.stderr)
             return 2
     records, errors = read_records(args.records)
-    for e in errors:
-        print("heapline-gate: skipped %s" % e, file=sys.stderr)
-    baseline = []
+    for error in errors:
+        print("heapline-gate: skipped %s" % error, file=sys.stderr)
+    baseline: List[Record] = []
     if args.baseline:
         baseline, errors = read_records(args.baseline)
-        for e in errors:
-            print("heapline-gate: skipped baseline %s" % e, file=sys.stderr)
+        for error in errors:
+            print("heapline-gate: skipped baseline %s" % error, file=sys.stderr)
 
     results, claimed = evaluate(budgets, records, baseline)
     unbudgeted = sorted(r.path.name for r in records if r.path not in claimed)
@@ -275,7 +284,7 @@ def cmd_check(args):
     return code
 
 
-def find_lib(env):
+def find_lib(env: Mapping[str, str]) -> Tuple[Optional[str], Optional[str]]:
     """Ask the dynamic linker which libheapline.so a command run with ENV would preload.
 
     Returns (absolute path, None), or (None, why not).
@@ -308,7 +317,7 @@ def find_lib(env):
     return None, os.fsdecode(trace.stderr).strip() or "the dynamic linker did not report libheapline.so"
 
 
-def cmd_run(args):
+def cmd_run(args: argparse.Namespace) -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         print("heapline-gate: no command given", file=sys.stderr)
@@ -375,7 +384,7 @@ def cmd_run(args):
     return rc if rc >= 0 else 128 - rc
 
 
-def main(argv=None):
+def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="heapline-gate", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 

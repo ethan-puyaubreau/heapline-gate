@@ -11,7 +11,7 @@ complete set to False, since its peak is a lower bound of the true one.
 
 import re
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple, Union
 
 MAGIC = "# heapline 2"
 MAGIC_V1 = "# heapline 1"
@@ -44,7 +44,7 @@ class Record(NamedTuple):
     vmhwm_bytes: Optional[int] = None
 
 
-def read_record(path) -> Record:
+def read_record(path: Union[str, Path]) -> Record:
     """Parse one record file. Raises ValueError if it is not a valid one."""
     path = Path(path)
     # Only the first three lines are the record. heapline rewrites a snapshot
@@ -84,7 +84,7 @@ def read_record(path) -> Record:
     return Record(path, peak, live, complete == "1", int(vmhwm) if re.fullmatch("[0-9]+", vmhwm) else None)
 
 
-def read_records(directory) -> Tuple[List[Record], List[str]]:
+def read_records(directory: Union[str, Path]) -> Tuple[List[Record], List[str]]:
     """Read every *.csv file of a directory.
 
     Returns the valid records and one message per file that was skipped.
